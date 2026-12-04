@@ -31,3 +31,7 @@ design id, every server answer and the fetched sheets.
 ```sh
 node --test
 ```
+
+## License
+
+MIT — see `LICENSE`.
