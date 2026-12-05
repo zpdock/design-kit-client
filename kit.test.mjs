@@ -34,7 +34,7 @@ const STATUS = {
 const PLAN = {
     design: DESIGN,
     steps: [{ id: 'skeleton', kind: 'skeleton', runs_on: ['server'], depends_on: [], gate: { id: 'plan', by: 'owner', at: 'before', what: 'approve the plan' }, check: null }],
-    counts: { chatgptSends: 1, runwarePictures: 4, runwareUsd: 0.02, pictureCap: 12 },
+    counts: { chatgptSends: 1, serverPictures: 4, serverUsd: 0.02, pictureCap: 12 },
 };
 const step = (id, kind, extra = {}) => ({ id, kind, runs_on: ['client', 'server'], status: 'running', attempts: 1, ...extra });
 const CHATGPT = {
@@ -81,7 +81,7 @@ before(async () => {
                 res.writeHead(answer.status, { 'content-type': 'text/html' });
                 res.end(answer.text);
             } else {
-                res.writeHead(answer.status, { 'content-type': 'application/json; charset=utf-8' });
+                res.writeHead(answer.status, { 'content-type': 'application/json; charset=utf-8', ...answer.headers });
                 res.end(JSON.stringify(answer.json));
             }
         });
@@ -186,8 +186,25 @@ describe('plan, status and the remembered design id', () => {
         assert.equal(last().url, `${BASE}/plan`);
         assert.equal(last().headers.authorization, `Bearer ${KEY}`);
         assert.match(out, /chatgptSends=1/);
+        assert.match(out, /serverPictures=4/);
+        assert.match(out, /serverUsd=0\.02/);
+        assert.match(out, /pictureCap=12/);
         assert.match(out, /gate plan \(before\)/);
+        assert.doesNotMatch(out, /^allowance:/m, 'a server before the allowance sends none, and none is printed');
         assert.deepEqual(responses(), ['0001-plan.json']);
+    });
+
+    it('plan prints the seller allowance, or that the key is not limited', async () => {
+        remember();
+        const allowance = { pictures: { limit: 60, used: 6, left: 54 }, designs: { limit: 10, used: 1, left: 9 }, period_ends: '2027-01-01T00:00:00.000Z' };
+        stub.reply = () => ({ status: 200, json: { ...PLAN, allowance } });
+        const limited = await run(['plan']);
+        assert.equal(limited.code, 0);
+        assert.match(limited.out, /allowance: pictures 54 left of 60, designs 9 left of 10 this month \(until 2027-01-01T00:00:00\.000Z\)/);
+        stub.reply = () => ({ status: 200, json: { ...PLAN, allowance: null } });
+        const unlimited = await run(['plan']);
+        assert.equal(unlimited.code, 0);
+        assert.match(unlimited.out, /allowance: not limited/);
     });
 
     it('--design overrides the remembered id; no id at all is usage (1)', async () => {
@@ -417,6 +434,16 @@ describe('next', () => {
         assert.equal((await run(['next'])).code, 2);
     });
 
+    it('a step failed on the seller allowance says the month is used and asks for no retry', async () => {
+        remember();
+        stub.reply = () => ({ status: 200, json: { state: 'failed', step: step('generate-object.tree', 'generate-object'), reason: 'seller_allowance', message: 'The seller allowance of pictures is used', retry: false } });
+        const { code, out } = await run(['next']);
+        assert.equal(code, 2);
+        assert.match(out, /seller_allowance/);
+        assert.match(out, /allowance of server pictures for this month \(UTC\) is used; no picture was made/);
+        assert.doesNotMatch(out, /no retry left/);
+    });
+
     it('a generate-object round (the default tree, K7) waits, then shows its candidates and pick like a backdrop round', async () => {
         remember();
         stub.reply = () => ({ status: 200, json: { state: 'running', step: step('generate-object.tree', 'generate-object') } });
@@ -561,6 +588,26 @@ describe('usage and transport', () => {
         assert.equal(responses().length, cases.length, 'an answer that came back is saved even when it is a transport failure');
     });
 
+    it('401 invalid_kit_key points at ZPDOCK_KIT_KEY and the portal Kit keys page (3)', async () => {
+        remember();
+        stub.reply = () => ({ status: 401, json: { error: 'invalid_kit_key', message: 'Missing or invalid kit key' } });
+        const { code, err } = await run(['status']);
+        assert.equal(code, 3);
+        assert.match(err, /401 invalid_kit_key/);
+        assert.match(err, /ZPDOCK_KIT_KEY/);
+        assert.match(err, /Kit keys page/);
+    });
+
+    it('503 owner_check_unavailable says nothing was spent and to send the brief again later (3)', async () => {
+        writeBrief();
+        stub.reply = () => ({ status: 503, json: { error: 'owner_check_unavailable', message: 'The design owner could not be checked' } });
+        const { code, err } = await run(['brief', 'brief.json']);
+        assert.equal(code, 3);
+        assert.match(err, /owner_check_unavailable/);
+        assert.match(err, /spent nothing\. Send the same brief again/);
+        assert.ok(!fs.existsSync(path.join(cwd, '.kit', 'design')));
+    });
+
     it('with nothing listening every verb exits 3', async () => {
         const probe = http.createServer();
         await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
@@ -578,4 +625,28 @@ describe('usage and transport', () => {
         }
         assert.equal(responses().length, 0);
     });
+});
+
+describe('seller refusals (2): one message each, no request changes', () => {
+    const cases = [
+        { name: '403 kit_not_entitled', verb: ['status'], answer: { status: 403, json: { error: 'kit_not_entitled', message: 'This account may not use the design kit' } }, say: /ZP Personalize licence is not active, or the account is blocked/ },
+        { name: '409 design_id_taken', verb: ['brief', 'brief.json'], answer: { status: 409, json: { error: 'design_id_taken', message: 'This design id belongs to another account', design: DESIGN } }, say: /belongs to another account\. Ask the seller for another id/ },
+        { name: '402 seller_allowance', verb: ['brief', 'brief.json'], answer: { status: 402, json: { error: 'seller_allowance', message: 'The seller allowance of designs is used' } }, say: /allowance of new designs for this month \(UTC\) is used/ },
+        { name: '400 invalid_request', verb: ['status'], answer: { status: 400, json: { error: 'invalid_request', message: 'Bad Request' } }, say: /refused the form of the request/ },
+        { name: '429 rate_limited (body)', verb: ['status'], answer: { status: 429, json: { error: 'rate_limited', message: 'Too many attempts', retryAfter: 840 } }, say: /Wait at least 840 seconds, check ZPDOCK_KIT_KEY/ },
+        { name: '429 rate_limited (header only)', verb: ['status'], answer: { status: 429, headers: { 'retry-after': '120' }, json: { error: 'rate_limited', message: 'Too many attempts' } }, say: /Wait at least 120 seconds/ },
+    ];
+    for (const { name, verb, answer, say } of cases) {
+        it(name, async () => {
+            remember();
+            writeBrief();
+            stub.reply = () => answer;
+            const { code, out } = await run(verb);
+            assert.equal(code, 2);
+            assert.match(out, new RegExp(`refused: ${answer.status} ${answer.json.error}`));
+            assert.match(out, say);
+            assert.doesNotMatch(out, /stop: tell the seller what was refused/, 'the code has its own line in place of the generic one');
+            assert.equal(stub.requests.length, 1, 'the client does not retry');
+        });
+    }
 });

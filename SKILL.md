@@ -25,8 +25,11 @@ the plan, the prompts, the checks, the builder and the publish. You hold the bro
    A picture is drawn by the server's generator by default (leave `made_by` out). Write
    `"made_by": "chatgpt"` on an `object-alpha` picture only when the seller asks to draw it in
    their own ChatGPT; that brings back the `chatgpt-send` step below. A backdrop cannot take it yet.
-2. `node kit.mjs plan` — show the seller the steps and the counts (ChatGPT sends, pictures,
-   expected cost) before anything is spent.
+2. `node kit.mjs plan` — show the seller the steps and the counts before anything is spent:
+   `chatgptSends` (the ChatGPT sends you will make), `serverPictures` and `serverUsd` (the server
+   pictures of the first round and their expected cost), `pictureCap` (the most pictures this
+   design may take). The `allowance:` line, when the server sends one, is what is left of the
+   seller's monthly allowance of server pictures and new designs.
 3. `node kit.mjs next` — it names the gate that waits (first the plan). Ask the seller, then
    `node kit.mjs approve <gate> yes|no [note]`.
 4. Repeat `node kit.mjs next` and do what it answers:
@@ -111,6 +114,28 @@ These are stops, not problems to solve. Say what the client printed and wait for
 - **Exit 3, transport**: the server is unreachable, switched off, or refused the key. There is no
   local way to go on.
 - **Exit 1, usage**: the command was wrong; read the usage line it printed.
+
+The seller's key, licence and allowance have their own codes. The client prints one line saying
+what to do; in short:
+
+- `401 invalid_kit_key` (exit 3) — the key is missing, mistyped, revoked or not a kit key. Ask the
+  seller to check `ZPDOCK_KIT_KEY`, or to create a kit key on the portal's Kit keys page and set
+  it. Never ask for the key in chat.
+- `429 rate_limited` (exit 2) — too many refused keys from this address. Wait the seconds it
+  prints, have the seller check the key, then run the command once more. Do not loop.
+- `403 kit_not_entitled` (exit 2) — the key is fine, but the account may not use the kit: its ZP
+  Personalize licence is not active, or the account is blocked. Tell the seller; do not retry.
+- `409 design_id_taken` (exit 2) — another account owns this design id. Agree a new id with the
+  seller, change `id` in the brief, send the brief again.
+- `402 seller_allowance` (exit 2) — this month's allowance of new designs is used. Tell the seller;
+  a design already started can go on.
+- `state: failed` with reason `seller_allowance` (exit 2) — this month's allowance of server
+  pictures is used; nothing was spent. Tell the seller; `retry` only on their words, after the
+  month turns.
+- `503 owner_check_unavailable` (exit 3) — the server could not check who owns the id; nothing
+  was spent. Send the same brief again in a few minutes; tell the seller if it keeps failing.
+- `invalid_request` (exit 2) — the request's form was refused (an id, step, gate or body). Check
+  the command; tell the seller if it was right.
 
 Never work around a refusal or a stop: no editing a picture, no removing a background by script,
 no making a picture another way, no retry loops beyond what `next` offers, no other route than

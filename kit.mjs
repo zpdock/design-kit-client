@@ -18,6 +18,10 @@
  * 1 usage (bad arguments, no key, no design id) · 2 refused (a 4xx with a code, a refused
  * result, a failed step, a step this client cannot do) · 3 transport (unreachable, timeout,
  * 401, 5xx, kit switched off, an answer that is not the kit's).
+ *
+ * The seller codes (a seller's own key, its licence, its allowance) only add wording: a 403, 402,
+ * 409 or 429 is still a refusal (2), a 401 or a 503 still transport (3). A client that never learned
+ * them keeps working; this one says what the seller or the agent should do next.
  */
 
 import fs from 'node:fs';
@@ -56,6 +60,27 @@ class Stop extends Error {
     }
 }
 const usage = (message) => new Stop(EXIT.usage, `${message}\n${USAGE}`);
+
+/**
+ * What to do next after a refusal with one of these codes, printed in place of the generic
+ * "stop" line. The codes and their meanings are the wire's (contract §1.3, §3.1, §4.1); the
+ * wording is this client's. None of them is worth retrying on the agent's own decision.
+ */
+const REFUSAL_HINTS = {
+    kit_not_entitled: 'stop: the kit key is valid, but its account may not use the kit — the account\'s ZP Personalize licence is not active, or the account is blocked. Tell the seller; do not retry and do not ask for another key.',
+    design_id_taken: 'stop: this design id belongs to another account. Ask the seller for another id, change "id" in the brief, then node kit.mjs brief <file> again.',
+    seller_allowance: 'stop: the seller\'s allowance of new designs for this month (UTC) is used. Tell the seller; a new design can start when the month turns. Designs already started can go on.',
+    invalid_request: 'stop: the server refused the form of the request (an id, a step, a gate or a body). Check the command against the usage; tell the seller if it was right.',
+};
+
+/** The wait a `429 rate_limited` asks for: the body's `retryAfter`, else the `Retry-After` header. */
+function retryAfterOf(body, header) {
+    for (const value of [body?.retryAfter, header]) {
+        const seconds = Number(value);
+        if (value !== null && value !== undefined && value !== '' && Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+    }
+    return null;
+}
 
 /** The value saved records and printed lines show instead of an attachment's sheet id. */
 const REDACTED = '[redacted]';
@@ -120,12 +145,20 @@ function createClient({ base, key, kitDir, verb }) {
         }
         saveResponse(kitDir, verb, { method, route, status: response.status, body: parsed ?? text.slice(0, 2000) }, secrets);
         const code = parsed?.error ? ` ${parsed.error}` : '';
-        if (response.status === 401) throw new Stop(EXIT.transport, `401${code}: the server refused the kit key; check ZPDOCK_KIT_KEY (tell the seller).`);
+        if (response.status === 401) {
+            throw new Stop(
+                EXIT.transport,
+                `401${code}: the server refused the kit key — missing, mistyped, revoked, or not a kit key. Stop and tell the seller: check ZPDOCK_KIT_KEY, or create a kit key on the portal's Kit keys page and set it. Do not retry with the same key.`,
+            );
+        }
         if (response.status === 503 && parsed?.error === 'kit_disabled') throw new Stop(EXIT.transport, '503 kit_disabled: the design kit is switched off on this server. Stop and tell the seller.');
+        if (response.status === 503 && parsed?.error === 'owner_check_unavailable') {
+            throw new Stop(EXIT.transport, '503 owner_check_unavailable: the server could not check who owns this design id, so it took no new design and spent nothing. Send the same brief again in a few minutes; tell the seller if it keeps failing.');
+        }
         if (response.status >= 500) throw new Stop(EXIT.transport, `${method} ${shown} answered ${response.status}${code}${parsed?.message ? `: ${parsed.message}` : ''}. Stop and tell the seller.`);
         if (parsed === null || typeof parsed !== 'object') throw new Stop(EXIT.transport, `${method} ${shown} answered ${response.status} without JSON: not the kit's answer.`);
         if (response.status === 404 && !KIT_CODE.test(String(parsed.error ?? ''))) throw new Stop(EXIT.transport, `${method} ${shown} answered 404 with no kit code: this server has no design kit routes.`);
-        return { status: response.status, json: parsed, refused: response.status >= 400 };
+        return { status: response.status, json: parsed, refused: response.status >= 400, retryAfter: response.headers.get('retry-after') };
     };
 }
 
@@ -137,7 +170,10 @@ function refused(result, out) {
     for (const issue of body.refusals ?? []) out(`  ${issue.code}${issue.region ? ` (${issue.region})` : ''}: ${issue.reason ?? ''}`);
     for (const name of ['gate', 'step', 'status', 'sheet', 'picture', 'expected']) if (body[name] !== undefined) out(`  ${name}: ${body[name]}`);
     if (body.redo) out('redo: the step stays open. Do the step again and submit the new result; tell the seller if it keeps being refused.');
-    else out('stop: tell the seller what was refused; do not work around it.');
+    else if (body.error === 'rate_limited') {
+        const seconds = retryAfterOf(body, result.retryAfter);
+        out(`wait: too many refused kit keys from this address. Wait ${seconds === null ? 'a while' : `at least ${seconds} seconds`}, check ZPDOCK_KIT_KEY with the seller, then run the command once more. Do not loop on it.`);
+    } else out(REFUSAL_HINTS[body.error] ?? 'stop: tell the seller what was refused; do not work around it.');
     return EXIT.refused;
 }
 
@@ -255,8 +291,11 @@ async function printNext(next, ctx) {
         case 'failed':
             out(`state: failed ${stepLine(next.step)} — ${next.reason}${next.message ? `: ${next.message}` : ''}`);
             // A deterministic failure (the server's `deterministic`) is not out of retries: a rerun on the same inputs would fail the same way.
+            // `seller_allowance` is the seller's month, not the step: no picture was made, and a retry before the month turns fails the same way.
             out(
-                next.retry
+                next.reason === 'seller_allowance'
+                    ? `stop: the seller's allowance of server pictures for this month (UTC) is used; no picture was made and nothing was spent. Tell the seller; only if they say so in words, once the month has turned: node kit.mjs retry ${next.step?.id}`
+                    : next.retry
                     ? 'retry: the next `node kit.mjs next` starts the step again. Tell the seller first.'
                     : next.deterministic
                       ? `not retried: the step failed for a reason a rerun does not change. Stop and tell the seller; only if they say so in words: node kit.mjs retry ${next.step?.id}`
@@ -331,7 +370,16 @@ const VERBS = {
             ctx.out(`  ${step.id}  [${(step.runs_on ?? []).join(' -> ')}]${gate}`);
         }
         ctx.out(`counts: ${Object.entries(plan.counts ?? {}).map(([k, v]) => `${k}=${v}`).join(', ')}`);
-        ctx.out('then: show the seller the plan and the counts, then node kit.mjs next (it names the gate to answer)');
+        // Absent: a server before the per-seller allowance; null: a key the server does not limit.
+        if (plan.allowance === null) ctx.out('allowance: not limited for this key');
+        else if (plan.allowance && typeof plan.allowance === 'object') {
+            const half = (name) => {
+                const part = plan.allowance[name] ?? {};
+                return `${name} ${part.left ?? '?'} left of ${part.limit ?? '?'}`;
+            };
+            ctx.out(`allowance: ${half('pictures')}, ${half('designs')} this month${plan.allowance.period_ends ? ` (until ${plan.allowance.period_ends})` : ''}`);
+        }
+        ctx.out('then: show the seller the plan, the counts and the allowance, then node kit.mjs next (it names the gate to answer)');
         return EXIT.ok;
     },
     async approve({ args, ctx, values }) {
