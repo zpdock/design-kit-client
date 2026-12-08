@@ -41,6 +41,8 @@ const KIT_CODE = /^[a-z][a-z0-9_]*$/;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 const USAGE = `usage: node kit.mjs <verb> [args] [--design <id>]
+  templates                                 the designs the server can build, each with an example brief
+  example <template> [--out <file>]         print a template's example brief and save it (default .kit/examples/<template>.json)
   brief <file.json>                         submit the brief (remembers its id)
   plan                                      the steps, gates and counts before any spend
   approve <gate> yes|no [note] [--pick <id>] answer the gate that waits on the seller
@@ -341,7 +343,49 @@ function readResult(arg) {
     }
 }
 
+/** `GET /v1/kit/templates`: every template with its example brief (slice `kit-brief-teach`). */
+async function fetchTemplates(ctx) {
+    const result = await ctx.call('GET', '/v1/kit/templates');
+    if (result.refused) return { exit: refused(result, ctx.out) };
+    const templates = Array.isArray(result.json.templates) ? result.json.templates : [];
+    return { templates: templates.filter((template) => typeof template?.name === 'string' && DESIGN_ID.test(template.name)) };
+}
+
 const VERBS = {
+    /** The templates a brief may name in `builder_config`: start every brief from one of their examples. */
+    async templates({ args, ctx }) {
+        if (args.length) throw usage('templates takes no argument');
+        const { templates, exit } = await fetchTemplates(ctx);
+        if (exit !== undefined) return exit;
+        if (!templates.length) {
+            ctx.out('this server lists no templates. Stop and tell the seller.');
+            return EXIT.refused;
+        }
+        ctx.out('templates:');
+        for (const template of templates) ctx.out(`  ${template.name} — ${template.title ?? ''} (products: ${(template.products ?? []).join(', ')})`);
+        ctx.out('then: node kit.mjs example <template> --out brief.json');
+        return EXIT.ok;
+    },
+    /** One template's example brief, printed and saved: the brief to start from, never a file to send unchanged. */
+    async example({ args, ctx, values }) {
+        if (args.length !== 1 || !DESIGN_ID.test(args[0])) throw usage('example takes one template name (see node kit.mjs templates)');
+        const { templates, exit } = await fetchTemplates(ctx);
+        if (exit !== undefined) return exit;
+        const found = templates.find((template) => template.name === args[0]);
+        if (!found?.example || typeof found.example !== 'object') {
+            ctx.out(`no template ${args[0]}; the templates are: ${templates.map((template) => template.name).join(', ') || 'none'}`);
+            return EXIT.refused;
+        }
+        const text = `${JSON.stringify(found.example, null, 2)}
+`;
+        const file = values.out ? path.resolve(ctx.cwd, values.out) : path.join(ctx.kitDir, 'examples', `${found.name}.json`);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+        ctx.out(text.trimEnd());
+        ctx.out(`example brief of ${found.name}: ${file}`);
+        ctx.out(`then: set "id" to a new design id and "title" with the seller; keep "builder_config": "${found.name}" and the picture, region and text ids; change labels, choices, limits and defaults as the seller wants; then node kit.mjs brief <file>`);
+        return EXIT.ok;
+    },
     async brief({ args, ctx }) {
         if (args.length !== 1) throw usage('brief takes one file');
         let brief;

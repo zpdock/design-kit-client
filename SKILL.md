@@ -20,8 +20,9 @@ the plan, the prompts, the checks, the builder and the publish. You hold the bro
 
 ## The loop
 
-1. `node kit.mjs brief brief.json` — the brief the seller and you wrote. A refusal lists paths:
-   fix those fields with the seller and send it again.
+1. `node kit.mjs brief brief.json` — the brief the seller and you wrote from a template's example
+   (below, "Writing the brief"). A refusal lists paths and, where there is a choice, the allowed
+   values: fix those fields with the seller and send it again.
    A picture is drawn by the server's generator by default (leave `made_by` out). Write
    `"made_by": "chatgpt"` on an `object-alpha` picture only when the seller asks to draw it in
    their own ChatGPT; that brings back the `chatgpt-send` step below. A backdrop cannot take it yet.
@@ -50,6 +51,30 @@ the plan, the prompts, the checks, the builder and the publish. You hold the bro
 
 Asking `next` twice, or approving the same answer twice, changes nothing. It is safe after an
 interruption.
+
+## Writing the brief
+
+Never write a brief from nothing: the server builds only the designs it has a template for, and
+a brief must name one and use its ids.
+
+1. `node kit.mjs templates` — the templates this server builds, each with its title and products.
+   Pick the one the seller wants. If none fits, tell the seller; the kit cannot build another.
+2. `node kit.mjs example <template> --out brief.json` — that template's example brief, printed and
+   saved. It is a complete brief the server accepts and builds.
+3. Edit it with the seller:
+   - set `id` to a new design id the seller agrees (lower case, digits and `-`) and `title`;
+   - keep `builder_config` as it is: it names the template;
+   - keep every picture, region and text id, kind and style, and every field id: they match the
+     template's builder;
+   - change what the seller's customers see: field `label`, `placeholder`, `default`, choice
+     labels, a text's `max` (never above the example's), and `products` (only ones the example lists).
+   - `made_by: "chatgpt"` on an `object-alpha` picture only when the seller asks (step 1 of the loop).
+4. `node kit.mjs brief brief.json`. A refusal names each path and what is allowed there (the
+   template names, the picture ids with their kinds, the region ids, the text ids). Fix those and
+   send once more; if it is refused again, show the seller the lines and stop.
+
+The brief is checked against its template when you send it, before the plan: a brief the server
+accepts is one it can build.
 
 ## A `chatgpt-send` step
 

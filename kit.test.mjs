@@ -137,6 +137,58 @@ const writeBrief = (brief = { id: DESIGN, title: 'Tree' }) => {
 
 // --- verbs ------------------------------------------------------------------------------
 
+/** What `GET /v1/kit/templates` answers (slice `kit-brief-teach`): a name, a title, the products and one example brief per template. */
+const TEMPLATES = {
+    templates: [
+        { name: 'valentine-initials-tree', title: 'Tree', products: ['canvas', 'mug'], example: { id: 'valentine-initials-tree', title: 'Tree', builder_config: 'valentine-initials-tree', texts: [{ id: 'date-est', region: 'date-band' }] } },
+        { name: 'sisters-winter-pines', title: 'Sisters', products: ['ornament'], example: { id: 'sisters-winter-pines', title: 'Sisters', builder_config: 'sisters-winter-pines', texts: [] } },
+    ],
+};
+
+describe('templates and example', () => {
+    it('templates GETs the list, names each with its products and points at example (0)', async () => {
+        stub.reply = () => ({ status: 200, json: TEMPLATES });
+        const { code, out } = await run(['templates']);
+        assert.equal(code, 0);
+        assert.equal(last().method, 'GET');
+        assert.equal(last().url, '/v1/kit/templates');
+        assert.match(out, /valentine-initials-tree — Tree \(products: canvas, mug\)/);
+        assert.match(out, /sisters-winter-pines — Sisters \(products: ornament\)/);
+        assert.match(out, /then: node kit\.mjs example <template>/);
+        assert.ok(!fs.existsSync(path.join(cwd, '.kit', 'design')), 'listing templates remembers no design');
+    });
+
+    it('example prints the brief, saves it under .kit/examples or --out, and says what to change (0)', async () => {
+        stub.reply = () => ({ status: 200, json: TEMPLATES });
+        const { code, out } = await run(['example', 'valentine-initials-tree']);
+        assert.equal(code, 0);
+        const file = path.join(cwd, '.kit', 'examples', 'valentine-initials-tree.json');
+        assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), TEMPLATES.templates[0].example);
+        assert.match(out, /"builder_config": "valentine-initials-tree"/);
+        assert.match(out, /set "id" to a new design id/);
+        assert.equal((await run(['example', 'sisters-winter-pines', '--out', 'brief.json'])).code, 0);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, 'brief.json'), 'utf8')).builder_config, 'sisters-winter-pines');
+    });
+
+    it('an unknown template exits 2 and lists the names; a bad or missing name is usage (1) with no request', async () => {
+        stub.reply = () => ({ status: 200, json: TEMPLATES });
+        const unknown = await run(['example', 'valentine-tree']);
+        assert.equal(unknown.code, 2);
+        assert.match(unknown.out, /no template valentine-tree; the templates are: valentine-initials-tree, sisters-winter-pines/);
+        stub.requests = [];
+        assert.equal((await run(['example'])).code, 1);
+        assert.equal((await run(['example', '../x'])).code, 1);
+        assert.equal((await run(['templates', 'extra'])).code, 1);
+        assert.equal(stub.requests.length, 0);
+    });
+
+    it('a server without the route (404, no kit code) is transport (3)', async () => {
+        stub.reply = () => ({ status: 404, json: { statusCode: 404, message: 'Cannot GET /v1/kit/templates', error: 'Not Found' } });
+        assert.equal((await run(['templates'])).code, 3);
+        assert.equal((await run(['example', 'valentine-initials-tree'])).code, 3);
+    });
+});
+
 describe('brief', () => {
     it('PUTs the brief as JSON with the bearer key and remembers the design id', async () => {
         const brief = writeBrief();
@@ -636,7 +688,7 @@ describe('usage and transport', () => {
         writeBrief();
         fs.writeFileSync(path.join(cwd, 'tree.png'), PNG);
         const env = { ZPDOCK_URL: `http://127.0.0.1:${port}` };
-        const verbs = [['brief', 'brief.json'], ['plan'], ['approve', 'plan', 'yes'], ['retry', 'skeleton'], ['reopen', 'build'], ['next'], ['submit', 'chatgpt-send.tree', 'tree.png'], ['submit', 'measure.tree', '{"regions":[]}'], ['sheet', 'grid.tree'], ['status']];
+        const verbs = [['templates'], ['example', 'valentine-initials-tree'], ['brief', 'brief.json'], ['plan'], ['approve', 'plan', 'yes'], ['retry', 'skeleton'], ['reopen', 'build'], ['next'], ['submit', 'chatgpt-send.tree', 'tree.png'], ['submit', 'measure.tree', '{"regions":[]}'], ['sheet', 'grid.tree'], ['status']];
         for (const args of verbs) {
             const { code, err } = await run(args, { env });
             assert.equal(code, 3, `${args[0]} must exit 3 with the server down`);
