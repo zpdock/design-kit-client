@@ -476,6 +476,25 @@ describe('next', () => {
         for (const sheet of waiting.sheets) assert.match(shown.out, new RegExp(`sheet: ${sheet.replace(/\./g, '\\.')}  \\(node kit\\.mjs sheet ${sheet.replace(/\./g, '\\.')}\\)`));
         assert.match(shown.out, /candidates: c1, c2\nc1 touches: top, left\n/);
         assert.doesNotMatch(shown.out, /c2 touches/);
+        assert.doesNotMatch(shown.out, /dropped/);
+    });
+
+    it('a round that dropped a candidate (kit-couple) prints it with the server sentence, and offers only the kept ones', async () => {
+        remember();
+        const reason = 'the skin and hair could not be recoloured cleanly, so this candidate could not take every skin tone and hair colour';
+        const waiting = {
+            state: 'waiting_owner',
+            step: step('generate-object.p2-long', 'generate-object'),
+            gate: { id: 'p2-long-pick', at: 'after', what: 'pick one p2-long candidate, or ask for another round' },
+            sheets: ['candidates.p2-long', 'recolour.p2-long.c1'],
+            candidates: ['c1'],
+            dropped: { c2: reason },
+        };
+        stub.reply = () => ({ status: 200, json: waiting });
+        const shown = await run(['next']);
+        assert.equal(shown.code, 0);
+        assert.match(shown.out, /candidates: c1\nc2 dropped: the skin and hair could not be recoloured cleanly/);
+        assert.match(shown.out, /approve p2-long-pick yes\|no \[note\] \[--pick <candidate>\]/);
     });
 });
 

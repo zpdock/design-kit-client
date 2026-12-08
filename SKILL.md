@@ -41,6 +41,10 @@ the plan, the prompts, the checks, the builder and the publish. You hold the bro
      A figure round (a person) also names `recolour.<picture>.<candidate>`: that candidate in every
      skin and hair colour; show it beside the candidates. A line `c1 touches: top` says the
      candidate's picture reaches that edge of its frame: tell the seller before they pick.
+     A line `c2 dropped: <reason>` says the server made that candidate, it was paid for, and it
+     was dropped (it failed the picture check, or its skin and hair could not be recoloured): tell
+     the seller, with the reason as printed. It is not on the `candidates:` line and cannot be
+     picked; when the seller wants more to choose from, answer `no` for another round.
    - `state: done` — tell the seller; `node kit.mjs status` shows the published revision.
 5. `node kit.mjs status` at any time shows every step, the approvals and the spend.
 

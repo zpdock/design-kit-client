@@ -284,6 +284,8 @@ async function printNext(next, ctx) {
             if (next.candidates?.length) out(`candidates: ${next.candidates.join(', ')}`);
             // A candidate whose picture reaches an edge of its frame: the seller decides at the pick (debt of 2026-12-03).
             for (const [candidate, edges] of Object.entries(next.touches ?? {})) out(`${candidate} touches: ${edges.join(', ')}`);
+            // A candidate the round made, paid for and dropped (the server's fixed sentence): the seller is told, it is not a pick.
+            for (const [candidate, reason] of Object.entries(next.dropped ?? {})) out(`${candidate} dropped: ${reason}`);
             const pick = next.candidates?.length ? ' [--pick <candidate>]' : '';
             out(`then: show the seller, and pass their answer: node kit.mjs approve ${next.gate?.id} yes|no [note]${pick}`);
             return EXIT.ok;
